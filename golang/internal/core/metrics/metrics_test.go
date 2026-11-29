@@ -64,8 +64,8 @@ func TestRecordApiCallPersists(t *testing.T) {
 		t.Fatalf("accounts %v", st.Accounts.Keys())
 	}
 	d, _ := st.Daily.Get("2026-11-29")
-	// 与 Node 一致：按日统计不累加 failedRequests
-	if d.Requests != 3 || d.SuccessRequests != 1 || d.FailedRequests != 0 || d.InputTokens != 107 || d.OutputTokens != 53 || d.CachedTokens != 10 || d.TotalTokens != 160 {
+	// 【修正】按日统计补上失败分支（旧版漏记导致报表 failedRequests 恒为 0）
+	if d.Requests != 3 || d.SuccessRequests != 1 || d.FailedRequests != 2 || d.InputTokens != 107 || d.OutputTokens != 53 || d.CachedTokens != 10 || d.TotalTokens != 160 {
 		t.Fatalf("daily %+v", d)
 	}
 	dm, _ := d.Models.Get("m2")
@@ -99,6 +99,34 @@ func TestRecordApiCallPersists(t *testing.T) {
 	// 强制重载
 	if st3 := s2.Load(true); st3 == st2 || st3.Summary.TotalRequests != 3 {
 		t.Fatalf("force reload %+v", st3)
+	}
+}
+
+// 历史 stats.json 里 daily.failedRequests 恒为 0，Load 时按 requests-successRequests 幂等回填。
+func TestBackfillDailyFailedRequests(t *testing.T) {
+	s := newTestStore(t)
+	raw := `{"summary":{"totalRequests":5,"successRequests":3,"failedRequests":0,"totalInputTokens":0,"totalOutputTokens":0,"totalCachedTokens":0,"totalTokens":0},"models":{},"accounts":{},"daily":{"2026-11-29":{"requests":5,"successRequests":3,"failedRequests":0,"inputTokens":0,"outputTokens":0,"cachedTokens":0,"totalTokens":0,"models":{},"accounts":{}}}}`
+	if err := os.WriteFile(s.paths.StatsPath, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := s.Load(false)
+	d, _ := st.Daily.Get("2026-11-29")
+	if d == nil || d.Requests != 5 || d.FailedRequests != 2 {
+		t.Fatalf("backfill daily %+v", d)
+	}
+	out, err := os.ReadFile(s.paths.StatsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"failedRequests": 2`) {
+		t.Fatalf("backfill should persist: %s", out)
+	}
+	// 幂等：再次加载不得重复累加
+	s2 := New(s.paths, "")
+	s2.SetClock(fixedClock(2026, 11, 29))
+	st2 := s2.Load(false)
+	if d2, _ := st2.Daily.Get("2026-11-29"); d2 == nil || d2.FailedRequests != 2 {
+		t.Fatalf("idempotent daily %+v", d2)
 	}
 }
 

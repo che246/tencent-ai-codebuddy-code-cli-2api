@@ -253,6 +253,9 @@ func (s *Store) Load(forceReload bool) *Stats {
 	// 1. stats.json
 	if raw, err := os.ReadFile(s.paths.StatsPath); err == nil {
 		if st, ok := valid(raw); ok {
+			if backfillDailyFailedRequests(st) > 0 {
+				_ = config.WriteJSONWithBackup(s.paths, s.paths.StatsPath, st)
+			}
 			s.data = st
 			return st
 		}
@@ -269,6 +272,7 @@ func (s *Store) Load(forceReload bool) *Stats {
 	if target != "" {
 		if raw, err := os.ReadFile(target); err == nil {
 			if st, ok := valid(raw); ok {
+				backfillDailyFailedRequests(st)
 				s.data = st
 				_ = config.WriteJSONWithBackup(s.paths, s.paths.StatsPath, st)
 				if target == legacyBakPath {
@@ -280,9 +284,41 @@ func (s *Store) Load(forceReload bool) *Stats {
 	}
 	// 3. 首次从日志动态重构初始化
 	st := s.initialStats()
+	backfillDailyFailedRequests(st)
 	s.data = st
 	_ = config.WriteJSONWithBackup(s.paths, s.paths.StatsPath, st)
 	return st
+}
+
+// backfillDailyFailedRequests 幂等回填历史 daily.failedRequests。
+//
+// 背景：旧版 recordApiCall 只给 daily 累加 requests/successRequests，漏了失败分支，
+// 于是 daily.failedRequests 恒为 0；而报表（getReport）只按 daily 聚合，
+// 所以「失败请求」永远显示 0，且按时间/按大小裁剪会用 daily 重算 summary，
+// 把 summary 里正确的失败数一起洗掉。
+//
+// 口径：requests - successRequests 就是失败数（recordApiCall 只在成功/失败二选一累加），
+// 与 summary.failedRequests 完全一致。只在「推断值大于现值」时写入，保证幂等。
+func backfillDailyFailedRequests(st *Stats) int {
+	if st == nil || st.Daily == nil {
+		return 0
+	}
+	changed := 0
+	for _, k := range st.Daily.Keys() {
+		d, ok := st.Daily.Get(k)
+		if !ok || d == nil {
+			continue
+		}
+		implied := d.Requests - d.SuccessRequests
+		if implied < 0 {
+			implied = 0
+		}
+		if implied > d.FailedRequests {
+			d.FailedRequests = implied
+			changed++
+		}
+	}
+	return changed
 }
 
 func (s *Store) initialStats() *Stats {
@@ -379,6 +415,10 @@ func (s *Store) RecordApiCall(c Call) error {
 	d.Requests++
 	if c.IsSuccess {
 		d.SuccessRequests++
+	} else {
+		// 【修正】旧版漏了失败分支，导致按日聚合的 failedRequests 恒为 0，
+		// 报表（只聚合 daily）永远显示 0 失败。summary 一直是正确的。
+		d.FailedRequests++
 	}
 	d.InputTokens += c.InputTokens
 	d.OutputTokens += c.OutputTokens

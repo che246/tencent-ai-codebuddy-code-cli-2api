@@ -66,12 +66,19 @@ func NewLifecycle(parent context.Context, label string, lg *logger.Logger) *Life
 }
 
 // watchParent 客户端断开检测：只看下游请求 ctx（Node 版只监听 res 的 close，不用 req 的 close）。
+//
+// 【修正】lc.ctx 由 parent 派生，parent 取消时 parent.Done() 与 lc.ctx.Done() 会同时就绪，
+// 裸 select 会随机选中后者而静默丢掉「客户端断开」标记（约一半概率不记 reason）。
+// 因此选中 lc.ctx 分支后必须再确认 parent 是否真的结束。
 func (lc *Lifecycle) watchParent(parent context.Context) {
 	defer close(lc.watchOK)
 	select {
 	case <-parent.Done():
 		lc.onClientGone()
 	case <-lc.ctx.Done():
+		if parent.Err() != nil {
+			lc.onClientGone()
+		}
 	}
 }
 

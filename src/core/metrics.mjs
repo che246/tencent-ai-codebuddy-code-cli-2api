@@ -43,6 +43,29 @@ function getInitialStats() {
 
 let statsData = null;
 
+/**
+ * 幂等回填历史 daily.failedRequests。
+ *
+ * 背景：旧版 recordApiCall 只给 daily 累加 requests/successRequests，漏了失败分支，
+ * 于是 daily.failedRequests 恒为 0；而报表只按 daily 聚合，导致「失败请求」永远显示 0，
+ * 并且裁剪统计时用 daily 重算 summary，会把 summary 里正确的失败数一起洗掉。
+ *
+ * 口径：requests - successRequests 就是失败数（每次调用只会落在成功或失败一侧），
+ * 与 summary.failedRequests 一致。只在推断值大于现值时写入，重复加载结果不变。
+ */
+function backfillDailyFailedRequests(stats) {
+  let changed = 0;
+  for (const d of Object.values(stats?.daily || {})) {
+    if (!d) continue;
+    const implied = Math.max(0, (d.requests || 0) - (d.successRequests || 0));
+    if (implied > (d.failedRequests || 0)) {
+      d.failedRequests = implied;
+      changed++;
+    }
+  }
+  return changed;
+}
+
 export function loadStats(forceReload = false) {
   if (statsData && !forceReload) return statsData;
 
@@ -57,6 +80,7 @@ export function loadStats(forceReload = false) {
           if (!statsData.models) statsData.models = {};
           if (!statsData.accounts) statsData.accounts = {};
           if (!statsData.daily) statsData.daily = {};
+          if (backfillDailyFailedRequests(statsData) > 0) saveStatsSync();
           return statsData;
         }
       }
@@ -78,6 +102,7 @@ export function loadStats(forceReload = false) {
           if (!statsData.models) statsData.models = {};
           if (!statsData.accounts) statsData.accounts = {};
           if (!statsData.daily) statsData.daily = {};
+          backfillDailyFailedRequests(statsData);
           saveStatsSync();
           // 若是从 legacy 恢复的，顺便清理旧文件
           if (targetBakPath === legacyBakPath) {
@@ -91,6 +116,7 @@ export function loadStats(forceReload = false) {
 
   // 3. 仅当文件完全不存在且无备份时，首次从日志动态重构初始化
   statsData = getInitialStats();
+  backfillDailyFailedRequests(statsData);
   saveStatsSync();
   return statsData;
 }
@@ -286,6 +312,7 @@ export function recordApiCall({ accountUid = null, accountName = null, model = '
   const d = stats.daily[today];
   d.requests += 1;
   if (isSuccess) d.successRequests += 1;
+  else d.failedRequests = (d.failedRequests || 0) + 1; // 【修正】补失败分支：旧版漏记导致报表 failedRequests 恒为 0
   d.inputTokens += inputTokens;
   d.outputTokens += outputTokens;
   d.cachedTokens = (d.cachedTokens || 0) + (cachedTokens || 0);

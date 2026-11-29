@@ -8,6 +8,27 @@
 
 ---
 
+## [2.179.0-gw.38] - 2026-11-29
+
+### 缺陷修复 (Fixes)：统计报表 failedRequests 恒为 0（按日漏记）+ 客户端断开标记丢失
+
+- **背景与诉求**：全方面联调时发现 `/api/metrics` 的 `failedRequests` 永远显示 0，但 `stats.json` 的 `summary.failedRequests` 有值（实测 22 请求 / 18 成功 / 4 失败，报表却报 0 失败、成功率 81.8%），两个口径自相矛盾；同时 `go test -race ./...` 里 `TestLifecycleClientGoneAndMarkedEnd` 约 2/3 概率失败，暴露了「客户端断开」标记会随机丢失。
+- **缺陷一：按日统计漏失败分支**
+  - 根因：`recordApiCall` 只给 `summary` 写了 `else failedRequests++`；`daily` 段只有 `requests++` 与 `if (isSuccess) successRequests++`（`src/core/metrics.mjs:287-288`，Go 版同构复刻于 `internal/core/metrics/metrics.go`）。而报表只按 `daily` 聚合（`metrics.mjs:526-528`），于是失败数恒为 0；更严重的是按天/按大小裁剪统计时会用 `daily` 重算 `summary`，把 summary 里正确的失败数一并清零。
+  - 修复：Node 与 Go 同步在按日统计补失败分支；并在读取 `stats.json` 时做**幂等回填** `daily.failedRequests = max(现值, requests - successRequests)`，覆盖三个入口（主文件 / backups 容灾 / 日志重构初始化），只在推断值更大时写盘，重复加载结果不变。
+- **缺陷二：客户端断开标记随机丢失（Go）**
+  - 根因：`Lifecycle.watchParent` 同时 `select` `parent.Done()` 与 `lc.ctx.Done()`，而 `lc.ctx` 由 `parent` 派生，父 ctx 取消时两个 channel **同时就绪**，Go 随机选中后者就静默退出，`reason` 永远为空 —— 表现为断连不上报、`AbortedByClient` 失真，单测约一半概率失败。
+  - 修复：选中 `lc.ctx.Done()` 分支后再确认 `parent.Err() != nil`，确保父 ctx 真正结束必走 `onClientGone()`（`internal/upstream/streamguard.go`）。
+- **实测验证**：
+  - Node（隔离临时目录跑真实模块）：`5/3/0 → 加载后 failed=2`；再记一次失败 `6/3/3`；再记一次成功 `7/4/3`；`loadStats(true)` 重载仍 `7/4/3`（幂等）。
+  - Go 单测：新增 `TestBackfillDailyFailedRequests`（回填 + 落盘 + 二次加载幂等）；`TestRecordApiCallPersists` 期望更新为 `daily.failedRequests=2`；`go test -race -count=1 -timeout 300s ./...` 全部 `ok`，`gofmt -l .` 与 `go vet ./...` 无输出；`TestLifecycle*` 连续 6 次全通过（修复前 3 次中 2 次失败）。
+  - 真实实例（8318）：重启后报表 `totalRequests=22 successRequests=18 failedRequests=4 successRate=81.8%`（与 summary 对齐）；制造一次 `cn:` 无账号 429 后变 `23/18/5`，`successRate=78.3%`；再次重启仍 `23/18/5`（幂等）。
+  - 真实断连：长文流式生成中主动关闭连接，2s 内日志出现 `[STREAM] [openai:fast-model] 客户端已断开，中止上游请求`，随后补截断终态，`inFlight=0`、账号 `healthy`。
+- **涉及文件**：`src/core/metrics.mjs`、`golang/internal/core/metrics/metrics.go`、`golang/internal/core/metrics/metrics_test.go`、`golang/internal/upstream/streamguard.go`、`CHANGELOG.md`。
+- **运维提示**：升级后首次访问统计相关接口（或启动后首次记录调用）会自动回填历史 `daily.failedRequests` 并写盘，无需手工改 `stats.json`；旧数据若曾因裁剪被清零，回填会以 `requests - successRequests` 还原失败数。Go 侧断连感知依赖请求 ctx，实测在 2s 内生效。
+
+---
+
 ## [2.179.0-gw.37] - 2026-11-29
 
 ### 功能增强 (Features)：Go 语言版网关完整实现（`golang/`），与 Node 版行为等价
