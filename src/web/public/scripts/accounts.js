@@ -354,16 +354,16 @@
         : '无限制';
 
       tbody.innerHTML = filtered.map(a => {
-        // 国内版走每日签到接口，国际版通过随机轻量对话激活当日活跃奖励(+30 积分)
+        // 国内版与国际版均走各自官方每日签到接口领积分（国际版见 dailyCheckinIntl）
         const isIntlAcc = a.region === 'intl';
         const isDone = Boolean(a.isCheckedInToday);
         const checkinTitle = isIntlAcc
-          ? (isDone ? (a.lastCheckinMsg || '今日活跃对话打卡已完成') : '国际版：随机与上游轻量对话一次激活当日活跃奖励(+30 积分)')
+          ? (isDone ? (a.lastCheckinMsg || '今日国际版签到已完成') : '国际版：调用官方签到接口领取每日积分')
           : (a.lastCheckinMsg || (isDone ? '今天已签到' : '今日未签到'));
         const checkinText = isIntlAcc
-          ? (isDone ? '✅ 已打卡' : '⏳ 未打卡')
+          ? (isDone ? '✅ 已签到' : '⏳ 未签到')
           : (isDone ? '✅ 已签到' : '⏳ 未签到');
-        const checkinBtnText = isIntlAcc ? '对话打卡' : '打卡';
+        const checkinBtnText = '签到';
         const checkinBadge = isDone
           ? `<span class="badge badge-ok" title="${escapeAttr(checkinTitle)}">${checkinText}</span>`
           : `<span class="badge badge-cool" title="${escapeAttr(checkinTitle)}">${checkinText}</span> <button class="btn-primary" style="padding:2px 8px; font-size:11px; margin-left:6px;" onclick="runCheckinSingle('${a.uid}')">${checkinBtnText}</button>`;

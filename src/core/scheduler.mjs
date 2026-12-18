@@ -16,8 +16,6 @@ import {
 } from '../config.mjs';
 import { Logger } from './logger.mjs';
 import { LogDatabase } from './database.mjs';
-import { buildOfficialUpstreamHeaders } from '../upstream/headers.mjs';
-import { prepareUpstreamBody, ensureLeadingSystemMessage } from '../upstream/payload.mjs';
 import { ACCOUNT_RESTRICTED_CODES, extractStructuredBizCode } from '../upstream/errors.mjs';
 
 // ─── 官方 CLI 常量与时间基准（严格溯源 package/dist/codebuddy-headless.js）───────────
@@ -748,89 +746,21 @@ export class AccountScheduler {
     }
   }
 
-  /**
-   * 国际版拟真打卡对话动态生成器 (Anti-Pattern / Anti-Fingerprint)
-   * 结合多学科领域、动态技术术语、随机数学算式，
-   * 组合生成 300+ 种完全不重样的开发者自然问答，彻底杜绝机械化固定词指纹与规律性检测。
-   * 超参数规范严格对齐官方 CLI 行为：
-   *   - temperature: 1 (严格溯源 package/dist/codebuddy-headless.js DEFAULT_TEMPERATURE 与 product.json)
-   *   - max_tokens: 遵循官方 CLI 普通 prompt 规范，缺省不强制硬截断（交由上游服务端按模型规格默认处理）
-   */
-  static generateDynamicCheckinDialogue() {
-    const LANGS = ['Python', 'TypeScript', 'JavaScript', 'Go', 'Rust', 'Java', 'C++', 'Shell', 'SQL', 'Kotlin'];
-    const KEYWORDS = ['async/await', 'defer', 'match', 'yield', 'const', 'static', 'lambda', 'interface', 'struct', 'enum'];
-    const TOOLS = ['Git', 'Linux bash', 'Docker', 'cURL', 'Nginx', 'grep', 'jq'];
-    const ALGOS = ['QuickSort', 'Binary Search', 'Hash Table lookup', 'MergeSort', "Dijkstra's algorithm", 'LRU Cache'];
-    const HTTP_CODES = ['204 No Content', '301 Moved Permanently', '400 Bad Request', '401 Unauthorized', '403 Forbidden', '404 Not Found', '429 Too Many Requests', '500 Internal Error', '502 Bad Gateway', '503 Service Unavailable'];
-
-    const pick = arr => arr[Math.floor(Math.random() * arr.length)];
-    const randInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
-
-    const generators = [
-      // 1. 编程语言语法与工程小贴士
-      () => `How do I format an ISO date string in ${pick(LANGS)}? Give a one-line example.`,
-      () => `What is the recommended way to handle null or undefined in ${pick(LANGS)}? Brief tip.`,
-      () => `Give a concise 1-line ${pick(LANGS)} snippet to read environment variables.`,
-      () => `What does the '${pick(KEYWORDS)}' keyword do in ${pick(LANGS)}? Explain in one sentence.`,
-      () => `How do I safely parse a JSON string in ${pick(LANGS)}? Answer in one line.`,
-      () => `Show a quick ${pick(LANGS)} one-liner to filter out empty strings from an array or list.`,
-      () => `What is the idiomatic way to handle file I/O errors in ${pick(LANGS)}? Short tip.`,
-      () => `Give an example of a simple dictionary/map lookup with a fallback default in ${pick(LANGS)}.`,
-
-      // 2. 命令行与 DevOps / Linux 运维
-      () => `In ${pick(TOOLS)}, what command shows the recent commit summaries or status? Give just the command.`,
-      () => `In Linux bash, what command checks free memory or disk usage in human-readable format? Brief command.`,
-      () => `How do I pass a custom Authorization Bearer header using curl? Give the flag.`,
-      () => `What is the difference between git rebase and git merge in one sentence?`,
-      () => `How do I format or pretty-print a JSON file using the jq command line tool? Short example.`,
-      () => `In Linux, how do I find processes listening on a specific port using ss or lsof? One command.`,
-      () => `What command lists running Docker containers with their CPU and memory usage? One line.`,
-
-      // 3. 算法、数据结构与系统设计
-      () => `What is the average time complexity of ${pick(ALGOS)}? Answer in one line.`,
-      () => `In REST API design, why should a GET request be idempotent and safe? Brief note.`,
-      () => `What is the key difference between horizontal scaling and vertical scaling in cloud architecture?`,
-      () => `What is the main benefit of connection pooling in database drivers? Short answer.`,
-      () => `Explain what a race condition is in concurrent programming in one sentence.`,
-      () => `What does the CAP theorem state in distributed databases? Keep it under 20 words.`,
-
-      // 4. 通用日常与工程生活问答
-      () => `Give me an inspiring thought about engineering craftsmanship in under 15 words.`,
-      () => `Calculate ${randInt(11, 49)} + ${randInt(12, 58)} * ${randInt(2, 6)}. Return only the calculated number.`,
-      () => `Share one practical ergonomics tip for programmers sitting at a desk all day.`,
-      () => `What does HTTP status code ${pick(HTTP_CODES)} indicate? Explain in 5 words.`,
-      () => `Name three core principles of writing clean, maintainable software in bullet points.`,
-      () => `Give a friendly, polite one-sentence message thanking a colleague for a prompt code review.`,
-      () => `What is a good naming convention for boolean variables in code? Give two examples.`
-    ];
-
-    const promptText = pick(generators)();
-    // 超参数严格对齐官方 CLI 对话规范：
-    // 官方 CLI DEFAULT_TEMPERATURE = 1，package/product.json 声明 deepseek-v4.1-flash temperature: 1
-    // 不进行人工超参数扰动，与官方 CLI 请求体完全一致
-    const temperature = 1;
-
-    return { promptText, temperature };
-  }
-
-  // 兼容老调用引用的提示词列表
-  static get INTL_CHECKIN_PROMPTS() {
-    return [
-      'Give me an inspiring thought about engineering craftsmanship in under 15 words.',
-      'How do I safely parse a JSON string in Python? Answer in one line.',
-      'What does the CAP theorem state in distributed databases? Keep it under 20 words.',
-      'In Linux bash, what command checks free memory in human-readable format?'
-    ];
-  }
 
   static async dailyCheckin(acc, force = false) {
     if (!acc.accessToken) return { success: false, msg: '无有效 Token' };
-    if (acc.status === 'restricted') {
-      return { success: false, msg: '账号已被上游风控限制 (11140)，已跳过签到' };
-    }
     const region = resolveAccountRegion(acc);
+
+    // 国际版走独立签到接口，不依赖对话链路，因此不受「对话风控受限」标记约束：
+    // 账号被标记 restricted 通常是历史对话/打卡触发的风控，但签到接口（billing/meter）
+    // 本身仍可正常调用。实测多个被标记 restricted 的国际版账号仍能成功签到领积分。
+    // 若签到接口本身返回 11140，会由 dailyCheckinIntl 内部重新标记为 restricted。
     if (region === REGION_INTL) {
       return this.dailyCheckinIntl(acc, force);
+    }
+
+    if (acc.status === 'restricted') {
+      return { success: false, msg: '账号已被上游风控限制 (11140)，已跳过签到' };
     }
     return this.dailyCheckinCn(acc, force);
   }
@@ -903,7 +833,56 @@ export class AccountScheduler {
     }
   }
 
-  // 国际版每日打卡：官方国际版无单独 checkin 接口，每日与上游发起一次轻量随机对话即视为活跃并激活当日奖励（Bonus Pack）
+  // ─── 国际版每日签到（走官方签到接口，不再用对话打卡）──────────────────────
+  //
+  // 参考实现：D:\CodeArts\workbuddy_checkin\workbuddy_checkin.py
+  // 接口（全部在 workbuddy.ai / codebuddy.ai 同构路径下）：
+  //   POST /v2/plugin/auth/token/refresh            用 refreshToken 换新 accessToken
+  //   POST /v2/billing/meter/checkin-activity-status 查询今日是否已签、累计天数、里程碑
+  //   POST /v2/billing/meter/daily-checkin           执行签到领积分
+  //
+  // 与旧实现的区别：旧实现靠「发起一次真实对话」来激活当日活跃奖励，
+  // 会被上游判定为异常行为（曾多次触发 11140 风控封号）。现改为调官方签到接口，
+  // 与国内版路径一致，且不会产生任何对话/计费流量。
+  //
+  // 请求头需带 workbuddy 客户端指纹（X-Client-Version / X-Client-Platform /
+  // X-Client-Product / X-Domain），缺少会被拒。这些取自参考脚本的 base_headers()。
+
+  /** 构造国际版签到接口所需请求头（对齐 workbuddy_checkin.py 的 base_headers） */
+  static buildIntlCheckinHeaders(acc, domain) {
+    return {
+      'Accept': 'application/json, text/plain, */*',
+      'Content-Type': 'application/json',
+      'X-Domain': domain,
+      'X-User-Id': acc.uid || '',
+      'X-Request-ID': crypto.randomUUID().replace(/-/g, ''),
+      'X-Client-Version': '5.12.5',
+      'X-Client-Platform': 'windows',
+      'X-Client-Product': 'workbuddy-ai',
+      'X-Product': 'SaaS',
+      'User-Agent': 'workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0'
+    };
+  }
+
+  /** 解析国际版签到接口的域名：优先账号自带 domain，其次 workbuddy.ai，最后回退 codebuddy.ai */
+  static resolveIntlCheckinDomain(acc) {
+    const d = (acc && typeof acc.domain === 'string') ? acc.domain.trim() : '';
+    if (d && d.includes('workbuddy')) return d;
+    // 参考脚本默认 www.workbuddy.ai；实测 codebuddy.ai 同样可用
+    return 'www.workbuddy.ai';
+  }
+
+  /**
+   * 国际版每日签到：调官方签到接口。
+   *
+   * 流程（与参考脚本一致，去掉了脚本里面向青龙面板的随机延时）：
+   *   1. 用 refreshToken 换新 accessToken（失败则回退用现有 accessToken）
+   *   2. 查询 checkin-activity-status
+   *        - active=false         → 活动未开启
+   *        - today_checked_in=true → 今日已签，直接返回
+   *        - 否则                 → 调 daily-checkin 领积分
+   *   3. 刷新积分并落盘
+   */
   static async dailyCheckinIntl(acc, force = false) {
     const today = getTodayString();
     const isAlreadyDoneToday = acc.lastCheckinDate === today && (
@@ -918,105 +897,140 @@ export class AccountScheduler {
       return {
         success: true,
         alreadyCheckedIn: true,
-        msg: acc.lastCheckinMsg || '今天已完成活跃打卡，请明天再来'
+        msg: acc.lastCheckinMsg || '今天已完成签到，请明天再来'
       };
     }
 
+    const domain = AccountScheduler.resolveIntlCheckinDomain(acc);
+
     try {
-      const model = 'deepseek-v4.1-flash';
-      const { promptText, temperature } = AccountScheduler.generateDynamicCheckinDialogue();
-      let messages = [{ role: 'user', content: promptText }];
-      messages = ensureLeadingSystemMessage(messages, 'intl');
-
-      const upstreamPayload = {
-        model,
-        messages,
-        stream: true,
-        temperature,
-        stream_options: { include_usage: true },
-        extra_vars: {
-          initiator: 'user',
-          interactionType: 'prompt'
-        }
-      };
-
-      const { body, isGzip } = prepareUpstreamBody(upstreamPayload);
-      const headers = buildOfficialUpstreamHeaders(acc.accessToken, model, 'checkin-' + Date.now(), acc.uid, isGzip, acc);
-      const ep = endpointsFor(acc);
-
-      const res = await fetch(ep.upstream, {
-        method: 'POST',
-        headers,
-        body,
-        signal: AbortSignal.timeout(20000)
-      });
-
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        let parsedErr = {};
-        try { parsedErr = JSON.parse(errText); } catch (_) {}
-        const bizCode = extractStructuredBizCode(parsedErr) || parsedErr.code;
-
-        acc.lastCheckinDate = today;
-        acc.lastCheckinSuccess = false;
-        acc.lastCheckinTime = getLocalTimeString();
-
-        if (ACCOUNT_RESTRICTED_CODES.has(bizCode) || res.status === 403) {
-          acc.status = 'restricted';
-          acc.restrictedAt = Date.now();
-          acc.restrictedReason = parsedErr.displayMsg?.zh || parsedErr.msg || '账号存在异常行为，已被限制使用 (11140)';
-          acc.lastCheckinMsg = `上游风控受限 (11140): ${acc.restrictedReason}`;
-          Logger.error('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 触发上游风控限制 (HTTP 403 / ${bizCode || '11140'}): ${acc.restrictedReason}，已自动标记为受限并移出调度池`);
-          saveAccounts();
-          return { success: false, msg: acc.lastCheckinMsg };
-        }
-
-        acc.lastCheckinMsg = `对话打卡失败 (HTTP ${res.status})`;
-        Logger.error('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 活跃对话打卡失败 HTTP ${res.status}: ${errText.slice(0, 150)}`);
-        saveAccounts();
-        return { success: false, msg: acc.lastCheckinMsg };
-      }
-
-      // 消费流式响应完成对话链路
-      let replyText = '';
-      if (res.body) {
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
+      // 1. 刷新 accessToken（参考脚本的 refresh_session）
+      let accessToken = acc.accessToken;
+      let realDomain = domain;
+      if (acc.refreshToken) {
         try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            if (value) {
-              const chunk = decoder.decode(value);
-              for (const line of chunk.split('\n')) {
-                if (line.startsWith('data: ') && !line.includes('[DONE]')) {
-                  try {
-                    const data = JSON.parse(line.slice(6));
-                    replyText += data.choices?.[0]?.delta?.content || '';
-                  } catch (_) {}
-                }
+          const h = AccountScheduler.buildIntlCheckinHeaders(acc, domain);
+          h['X-Refresh-Token'] = acc.refreshToken;
+          h['X-Auth-Refresh-Source'] = 'plugin';
+          const rr = await fetch(`https://${domain}/v2/plugin/auth/token/refresh`, {
+            method: 'POST', headers: h, body: '{}', signal: AbortSignal.timeout(15000)
+          });
+          if (rr.ok) {
+            const rj = await rr.json();
+            const d = rj.data || {};
+            if (rj.code === 0 && d.accessToken) {
+              accessToken = d.accessToken;
+              if (d.domain) realDomain = d.domain;
+              acc.accessToken = accessToken;
+              if (d.refreshToken) acc.refreshToken = d.refreshToken;
+              if (d.expiresIn || d.expires_in) {
+                acc.expiresAt = Date.now() + (d.expiresIn || d.expires_in) * 1000;
               }
+              Logger.info('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 签到前刷新 Token 成功`);
             }
           }
-        } catch (_) {}
+        } catch (e) {
+          Logger.warn('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 签到前刷新 Token 失败，沿用现有 Token: ${e.message}`);
+        }
       }
 
-      const userMsg = '活跃对话完成，已激活当日奖励';
-      acc.lastCheckinDate = today;
-      acc.lastCheckinSuccess = true;
-      acc.lastCheckinTime = getLocalTimeString();
-      acc.lastCheckinMsg = userMsg;
+      // 2. 查询签到活动状态
+      const hStatus = AccountScheduler.buildIntlCheckinHeaders(acc, realDomain);
+      hStatus['Authorization'] = `Bearer ${accessToken}`;
+      hStatus['Accept'] = 'application/json';
+      hStatus['Accept-Language'] = 'zh';
 
-      Logger.info('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 活跃对话打卡成功: [${promptText.slice(0, 50)}...] (上游回复: ${replyText.trim().slice(0, 30) || 'OK'})`);
+      const stRes = await fetch(`https://${realDomain}/v2/billing/meter/checkin-activity-status`, {
+        method: 'POST', headers: hStatus, body: '{}', signal: AbortSignal.timeout(15000)
+      });
+      const stText = await stRes.text();
+      let stBody = {};
+      try { stBody = JSON.parse(stText); } catch (_) {}
 
-      // 稍等 1 秒待上游入账后刷新积分
-      await new Promise(r => setTimeout(r, 1200));
-      await this.refreshCredits(acc);
-      saveAccounts();
+      if (!stRes.ok || stBody.code !== 0) {
+        const bizCode = stBody.code;
+        if (ACCOUNT_RESTRICTED_CODES.has(bizCode) || stRes.status === 403) {
+          acc.status = 'restricted';
+          acc.restrictedAt = Date.now();
+          acc.restrictedReason = stBody.displayMsg?.zh || stBody.msg || '账号存在异常行为，已被限制使用';
+          Logger.error('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 触发上游风控限制 (HTTP ${stRes.status} / ${bizCode})`);
+          saveAccounts();
+          return { success: false, msg: acc.restrictedReason };
+        }
+        Logger.warn('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 查询签到状态失败 (HTTP ${stRes.status}, code=${bizCode}): ${stBody.msg || stText.slice(0, 120)}`);
+        return { success: false, msg: stBody.msg || `查询签到状态失败 HTTP ${stRes.status}` };
+      }
 
-      return { success: true, msg: userMsg };
+      const st = stBody.data || {};
+      if (!st.active) {
+        Logger.info('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 当前账号签到活动未开启`);
+        return { success: false, msg: '当前账号签到活动未开启' };
+      }
+
+      if (st.today_checked_in) {
+        const days = st.cumulative_days ?? st.streak_days ?? 0;
+        const credit = st.today_credit ?? 0;
+        const msg = `今日已签到（本月累计 ${days} 天，今日已领 ${credit} 积分）`;
+        acc.lastCheckinDate = today;
+        acc.lastCheckinSuccess = true;
+        acc.lastCheckinTime = getLocalTimeString();
+        acc.lastCheckinMsg = msg;
+        Logger.info('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] ${msg}`);
+        saveAccounts();
+        return { success: true, alreadyCheckedIn: true, msg };
+      }
+
+      // 3. 执行签到
+      const hClaim = AccountScheduler.buildIntlCheckinHeaders(acc, realDomain);
+      hClaim['Authorization'] = `Bearer ${accessToken}`;
+      hClaim['Accept'] = 'application/json';
+      hClaim['Accept-Language'] = 'zh';
+
+      const claimRes = await fetch(`https://${realDomain}/v2/billing/meter/daily-checkin`, {
+        method: 'POST', headers: hClaim, body: '{}', signal: AbortSignal.timeout(15000)
+      });
+      const claimText = await claimRes.text();
+      let claimBody = {};
+      try { claimBody = JSON.parse(claimText); } catch (_) {}
+
+      if (claimRes.ok && claimBody.code === 0) {
+        const d = claimBody.data || {};
+        const credit = d.credit ?? 0;
+        const bonus = d.bonus_credit ?? 0;
+        const days = d.cumulative_days ?? d.streak_days ?? 0;
+        const tomorrow = d.tomorrow_credit ?? 0;
+        const bonusText = bonus ? `含加赠 ${bonus}，` : '';
+        const msg = `签到成功 +${credit} 积分（${bonusText}本月累计 ${days} 天，明日可领 ${tomorrow}）`;
+        acc.lastCheckinDate = today;
+        acc.lastCheckinSuccess = true;
+        acc.lastCheckinTime = getLocalTimeString();
+        acc.lastCheckinMsg = msg;
+        Logger.info('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] ${msg}`);
+
+        // 稍等片刻待上游入账后刷新积分
+        await new Promise(r => setTimeout(r, 1200));
+        await this.refreshCredits(acc);
+        saveAccounts();
+        return { success: true, msg, credit, bonus, cumulativeDays: days, tomorrowCredit: tomorrow };
+      }
+
+      // 失败分支：区分风控 / 其他
+      const bizCode = claimBody.code;
+      if (ACCOUNT_RESTRICTED_CODES.has(bizCode) || claimRes.status === 403) {
+        acc.status = 'restricted';
+        acc.restrictedAt = Date.now();
+        acc.restrictedReason = claimBody.displayMsg?.zh || claimBody.msg || '账号存在异常行为，已被限制使用';
+        Logger.error('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 签到触发风控限制 (HTTP ${claimRes.status} / ${bizCode})`);
+        saveAccounts();
+        return { success: false, msg: acc.restrictedReason };
+      }
+
+      const errMsg = claimBody.msg || `HTTP ${claimRes.status}`;
+      acc.lastCheckinSuccess = false;
+      Logger.warn('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 签到失败: ${errMsg}`);
+      return { success: false, msg: `签到失败: ${errMsg}` };
     } catch (e) {
-      Logger.error('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 活跃对话打卡异常: ${e.message}`);
+      Logger.error('CHECKIN', `国际版账号 [${formatAccountFullDesc(acc)}] 签到异常: ${e.message}`);
       return { success: false, msg: `网络错误: ${e.message}` };
     }
   }
@@ -1028,7 +1042,10 @@ export class AccountScheduler {
     let skippedCount = 0;
 
     for (const acc of accounts) {
-      if (!acc.accessToken || acc.status !== 'healthy') continue;
+      if (!acc.accessToken) continue;
+      // 国际版走独立签到接口，restricted 标记不阻止签到（详见 dailyCheckin 注释）
+      const isIntl = resolveAccountRegion(acc) === REGION_INTL;
+      if (acc.status !== 'healthy' && !isIntl) continue;
 
       // 检查当天签到/打卡状态：如果当天已完成，则跳过，直至次日零点跨天后再检测
       const isAlreadyDoneToday = acc.lastCheckinDate === today && (
@@ -1043,13 +1060,14 @@ export class AccountScheduler {
         continue;
       }
 
-      // 避免规律性连续突发：若目标账号为国际版且本次已有账号打卡，引入 8 ~ 20 秒随机休眠打散时序
-      if (resolveAccountRegion(acc) === REGION_INTL && checkedCount > 0) {
+      // 避免规律性连续突发：若本次已有账号签到成功，后续账号引入 8 ~ 20 秒随机休眠打散时序
+      // （国内版与国际版都走签到接口，统一做间隔，避免短时间密集请求同一上游）
+      if (checkedCount > 0) {
         const jitterMs = Math.floor(8000 + Math.random() * 12000);
         await new Promise(r => setTimeout(r, jitterMs));
       }
 
-      // 未签到或已跨入新的一天，进行签到/打卡（国内版走签到接口，国际版走活跃对话）
+      // 未签到或已跨入新的一天，进行签到（国内版与国际版均走各自官方签到接口）
       const res = await this.dailyCheckin(acc, force);
       if (res.success) checkedCount++;
     }

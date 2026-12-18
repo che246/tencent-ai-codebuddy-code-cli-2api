@@ -75,6 +75,43 @@
 
 ---
 
+## [2.179.0-gw.37] - 2026-12-18
+
+### 功能增强 (Features)：国际版签到改为调用官方签到接口（参考 workbuddy_checkin.py）
+
+- **背景与诉求**：国际版此前没有可用签到接口，只能靠「发起一次真实对话」来激活当日活跃奖励（Bonus Pack）。该方式会被上游判定为异常行为，历史上多次触发 11140 风控封号。现发现国际版已有与国内版同构的官方签到接口，改为调用真实接口领积分，不再产生任何对话/计费流量。
+
+- **参考实现**：`D:\CodeArts\workbuddy_checkin\workbuddy_checkin.py`
+
+- **接口与请求头（实测可用）**：
+  - `POST /v2/plugin/auth/token/refresh`：用 refreshToken 换新 accessToken（需 `X-Refresh-Token`、`X-Auth-Refresh-Source: plugin`）
+  - `POST /v2/billing/meter/checkin-activity-status`：查询今日是否已签、累计天数、里程碑（需 Bearer + workbuddy 客户端头）
+  - `POST /v2/billing/meter/daily-checkin`：执行签到领积分
+  - 请求头需带 workbuddy 客户端指纹：`X-Client-Version: 5.12.5`、`X-Client-Platform: windows`、`X-Client-Product: workbuddy-ai`、`X-Domain`、`X-User-Id`、`X-Request-ID`、`X-Product: SaaS`、`User-Agent: workbuddy-ai/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0`
+  - 域名：`www.workbuddy.ai` 与 `www.codebuddy.ai` 均可（实测两者都返回 200）。优先用账号自带 domain，其次 `www.workbuddy.ai`。
+
+- **具体改动**：
+  - **`src/core/scheduler.mjs`**：
+    - 新增 `buildIntlCheckinHeaders(acc, domain)` —— 构造国际版签到请求头（对齐参考脚本的 base_headers）
+    - 新增 `resolveIntlCheckinDomain(acc)` —— 解析签到域名
+    - 重写 `dailyCheckinIntl()`：刷新 token → 查状态 → 若今日已签直接返回 → 否则调 daily-checkin 领积分 → 刷新积分落盘。失败分支区分风控（11140/403）与其他错误
+    - `dailyCheckin()`：国际版不再被 `restricted` 标记拦截（签到接口不依赖对话链路，实测被标记 restricted 的账号仍可正常签到）；国内版 `restricted` 拦截保留
+    - `checkAndRunHourlyCheckin()`：国际版不受 `status !== healthy` 过滤；签到间隔 jitter 改为对所有已签到账号生效
+    - 删除已无调用的 `generateDynamicCheckinDialogue()` 与 `INTL_CHECKIN_PROMPTS`，清理 3 个不再使用的 import
+  - **`src/web/public/scripts/accounts.js`**：签到文案由「对话打卡」改为「签到」，与真实接口行为一致
+  - **`src/web/routes.mjs`**：国际版签到兜底文案同步更新
+
+- **实测验证**：
+  - 5 个国际版账号全部签到成功：`签到成功 +25 积分（本月累计 1 天，明日可领 25）`；其中 1 个今日已签到的账号正确返回 `alreadyCheckedIn`
+  - `checkAndRunHourlyCheckin` 一轮跑通：3 个国内版 + 2 个国际版未签账号全部签到成功
+  - 国际版 restricted 账号可正常签到；国内版 restricted 仍被拦截（模拟对象验证）
+  - 全量 26 个模块语法检查通过
+
+- **涉及文件**：`src/core/scheduler.mjs`、`src/web/public/scripts/accounts.js`、`src/web/routes.mjs`。
+
+- **遗留说明**：国内版 `dailyCheckinCn` 在 token 失效时会因上游返回 HTML 而报 `Unexpected token '<'`（既有问题，非本次引入），本轮未处理。
+---
+
 ## [2.179.0-gw.36] - 2026-11-29
 
 ### 功能调整 (Features)：会话粘性默认时长调整为 7 天

@@ -738,7 +738,7 @@ export async function handleApiRoutes(req, res, url) {
           a.lastCheckinMsg?.includes('已打卡') ||
           a.lastCheckinMsg?.includes('成功') ||
           a.lastCheckinMsg?.includes('完成')
-        )) ? (a.lastCheckinMsg || (a.region === 'intl' ? '今日活跃打卡已完成' : '今天已签到')) : (a.region === 'intl' ? '今日未打卡' : '今日未签到')
+        )) ? (a.lastCheckinMsg || (a.region === 'intl' ? '今日国际版签到已完成' : '今天已签到')) : (a.region === 'intl' ? '今日未签到' : '今日未签到')
       };
     })));
   }
